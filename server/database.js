@@ -353,6 +353,33 @@ function getContracts(filters = {}) {
   const pageSize = parseInt(filters.pageSize) || 20;
   const offset = (page - 1) * pageSize;
 
+  // 可排序列白名单：key → 排序表达式。仅允许列出的字段参与 ORDER BY，防止 SQL 注入。
+  // 附件数不是 contracts 的列，用相关子查询计算。
+  const SORTABLE = {
+    contract_no: 'c.contract_no',
+    title: 'c.title',
+    type: 'c.type',
+    company: 'c.company',
+    party_a: 'c.party_a',
+    amount: 'c.amount',
+    occurred_amount: 'occurred_amount',
+    end_date: 'c.end_date',
+    status: 'c.status',
+    person_in_charge: 'c.person_in_charge',
+    department: 'c.department',
+    approval_status: 'c.approval_status',
+    last_operator: 'last_operator',
+    last_updated_at: 'last_updated_at',
+    created_at: 'c.created_at',
+    attachment_count: '(SELECT COUNT(*) FROM attachments a WHERE a.contract_id = c.id AND a.category != \'approval\')',
+  };
+  let orderBy = 'c.created_at DESC';
+  const sortField = filters.sortField;
+  if (sortField && SORTABLE[sortField]) {
+    const dir = String(filters.sortOrder || '').toLowerCase() === 'ascend' ? 'ASC' : 'DESC';
+    orderBy = `${SORTABLE[sortField]} ${dir}`;
+  }
+
   const total = queryOne(`SELECT COUNT(*) as count FROM contracts c WHERE ${where}`, params)?.count || 0;
   const data = queryAll(
     `SELECT c.*, 
@@ -363,7 +390,7 @@ function getContracts(filters = {}) {
      LEFT JOIN payments p ON c.id = p.contract_id
      WHERE ${where}
      GROUP BY c.id
-     ORDER BY c.created_at DESC LIMIT ? OFFSET ?`,
+     ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
 

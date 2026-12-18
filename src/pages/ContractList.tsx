@@ -43,6 +43,8 @@ const ContractList: React.FC = () => {
   const [importPreview, setImportPreview] = useState<any[] | null>(null);
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState<{success: number; failed: number; errors: {row: number; error: string}[]} | null>(null);
+  const [sortField, setSortField] = useState<string | undefined>(undefined);
+  const [sortOrder, setSortOrder] = useState<'ascend' | 'descend' | undefined>(undefined);
 
   // 列配置
   const ALL_COLUMNS = [
@@ -91,6 +93,8 @@ const ContractList: React.FC = () => {
         endDate: filters.dateRange?.[1],
         page,
         pageSize,
+        sortField,
+        sortOrder,
       });
       setData(result.data);
       setTotal(result.total);
@@ -98,7 +102,7 @@ const ContractList: React.FC = () => {
       console.error(e);
     }
     setLoading(false);
-  }, [keyword, filters, page, pageSize]);
+  }, [keyword, filters, page, pageSize, sortField, sortOrder]);
 
   useEffect(() => {
     loadData();
@@ -269,12 +273,14 @@ const ContractList: React.FC = () => {
       dataIndex: 'contract_no',
       width: 130,
       ellipsis: true,
+      sorter: true,
     },
     title: {
       title: '合同名称',
       dataIndex: 'title',
       width: 200,
       ellipsis: true,
+      sorter: true,
       render: (text: string, record: Contract) => (
         <a onClick={() => navigate(`/contracts/${record.id}`)}>{text}</a>
       ),
@@ -283,6 +289,7 @@ const ContractList: React.FC = () => {
       title: '类型',
       dataIndex: 'type',
       width: 80,
+      sorter: true,
       render: (text: string) => <Tag>{text}</Tag>,
     },
     company: {
@@ -290,6 +297,7 @@ const ContractList: React.FC = () => {
       dataIndex: 'company',
       width: 140,
       ellipsis: true,
+      sorter: true,
       render: (v: string) => v || <span style={{ color: '#bbb' }}>未指定</span>,
     },
     party_a: {
@@ -297,12 +305,14 @@ const ContractList: React.FC = () => {
       dataIndex: 'party_a',
       width: 140,
       ellipsis: true,
+      sorter: true,
     },
     amount: {
       title: '金额',
       dataIndex: 'amount',
       width: 120,
       align: 'right' as const,
+      sorter: true,
       render: (val: number) =>
         val ? `¥${val.toLocaleString()}` : '-',
     },
@@ -311,6 +321,7 @@ const ContractList: React.FC = () => {
       dataIndex: 'occurred_amount',
       width: 120,
       align: 'right' as const,
+      sorter: true,
       render: (val: number) =>
         val ? `¥${val.toLocaleString()}` : '-',
     },
@@ -318,6 +329,7 @@ const ContractList: React.FC = () => {
       title: '到期日期',
       dataIndex: 'end_date',
       width: 110,
+      sorter: true,
       render: (text: string) => {
         if (!text) return '-';
         const isSoon = dayjs(text).diff(dayjs(), 'day') <= 30 && dayjs(text).isAfter(dayjs());
@@ -336,6 +348,7 @@ const ContractList: React.FC = () => {
       title: '状态',
       dataIndex: 'status',
       width: 90,
+      sorter: true,
       render: (status: ContractStatus) => (
         <Tag color={STATUS_COLORS[status]}>{status}</Tag>
       ),
@@ -345,12 +358,14 @@ const ContractList: React.FC = () => {
       dataIndex: 'person_in_charge',
       width: 90,
       ellipsis: true,
+      sorter: true,
     },
     attachment_count: {
       title: '附件',
       dataIndex: 'attachment_count',
       width: 80,
       align: 'center' as const,
+      sorter: true,
       render: (count: number) =>
         count > 0 ? (
           <span><PaperClipOutlined style={{ marginRight: 4 }} />{count}</span>
@@ -363,18 +378,21 @@ const ContractList: React.FC = () => {
       dataIndex: 'last_operator',
       width: 100,
       ellipsis: true,
+      sorter: true,
       render: (v: string) => v || '-',
     },
     last_updated_at: {
       title: '最后修改时间',
       dataIndex: 'last_updated_at',
       width: 150,
+      sorter: true,
       render: (v: string) => v || '-',
     },
     approval_status: {
       title: '审批状态',
       dataIndex: 'approval_status',
       width: 100,
+      sorter: true,
       render: (v: string) => (
         <Tag color={v === '已用印' ? 'green' : v === '已批准' ? 'blue' : v === '审核中' ? 'orange' : 'default'}>
           {v || '未审批'}
@@ -594,6 +612,19 @@ const ContractList: React.FC = () => {
           dataSource={data}
           loading={loading}
           scroll={{ x: 1100 }}
+          onChange={(pagination, _filters, sorter) => {
+            const s = Array.isArray(sorter) ? sorter[0] : sorter;
+            const field = s && s.order ? String(s.field) : undefined;
+            const order = s && s.order ? (s.order as 'ascend' | 'descend') : undefined;
+            if (field !== sortField || order !== sortOrder) {
+              setSortField(field);
+              setSortOrder(order);
+              setPage(1);
+            } else if (pagination) {
+              setPage(pagination.current || 1);
+              setPageSize(pagination.pageSize || 20);
+            }
+          }}
           pagination={{
             current: page,
             pageSize,
