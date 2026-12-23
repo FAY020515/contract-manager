@@ -636,6 +636,92 @@ function setupRoutes(app) {
     }
   });
 
+  // ========== 批量附件归档（仅管理员） ==========
+  // 文件名 → 合同编号：去扩展名后取第一个下划线/空格之前的部分。
+  // 注意连字符不是分隔符——编号本身含连字符（CY-2026-0001）。只认编号不猜，宁可报未匹配。
+  function parseContractNoFromFilename(filename) {
+    const base = String(filename || '').replace(/\.[^.]+$/, '').trim();
+    const head = base.split(/[ _]/)[0].trim();
+    return head;
+  }
+
+  // 预览用：把一批文件名按编号与系统合同匹配，不做任何写入
+  app.post('/api/contracts/batch-archive/preview', (req, res) => {
+    if (req.user.role !== 'admin') return res.status(403).json({ error: '权限不足：批量归档仅管理员可用' });
+    try {
+      const filenames = Array.isArray(req.body.filenames) ? req.body.filenames : [];
+      if (filenames.length === 0) return res.status(400).json({ error: '没有收到文件名' });
+      if (filenames.length > 500) return res.status(400).json({ error: '一次最多 500 个文件，请分批处理' });
+      const items = filenames.map(fn => {
+        const no = parseContractNoFromFilename(fn);
+        const contract = no ? db.getContractByNo(no) : null;
+        return {
+          filename: fn,
+          contract_no: no || null,
+          contract_title: contract ? (db.getContractById(contract.id).title) : null,
+          matched: !!contract,
+        };
+      });
+      res.json({ items });
+    } catch (e) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // 执行归档：multipart，files 字段（≤500 个）+ category（contract|approval）
+  app.post('/api/contracts/batch-archive', upload.array('files', 500), (req, res) => {
+    if (req.user.role !== 'admin') return res.status(403).json({ error: '权限不足：批量归档仅管理员可用' });
+    try {
+      const category = req.body && req.body.category === 'approval' ? 'approval' : 'contract';
+      const files = req.files || [];
+      if (files.length === 0) return res.status(400).json({ error: '没有收到文件' });
+
+      const results = { category, success: 0, unmatched: 0, failed: 0, items: [] };
+      const operator = req.user.display_name || req.user.username;
+
+      for (const file of files) {
+        const originalName = file.originalname;
+        const no = parseContractNoFromFilename(originalName);
+        const item = { filename: originalName, contract_no: no || null, status: 'failed', error: null, duplicate: false, attachment_id: null };
+
+        const contract = no ? db.getContractByNo(no) : null;
+        if (!contract) {
+          item.status = 'unmatched';
+          item.error = no ? `系统中无此合同编号：${no}` : '文件名里找不到合同编号';
+          results.unmatched++;
+          results.items.push(item);
+          // 没挂上的文件留在 uploads 目录里（孤文件），预览先行让这种情况很少见；
+          // 列出在结果里，管理员改名后重传
+          continue;
+        }
+
+        try {
+          const contractFull = db.getContractById(contract.id);
+          // 撞名不静默跳过：照常上传但标黄提醒，人工判断是否重复
+          const existingNames = db.getAttachmentsByContract(contract.id).map(a => a.original_name);
+          item.duplicate = existingNames.includes(originalName);
+
+          const id = db.createAttachment(
+            contract.id, file.filename, originalName, file.mimetype, file.size, operator, category
+          );
+          item.status = 'success';
+          item.contract_title = contractFull ? contractFull.title : null;
+          item.attachment_id = id;
+          results.success++;
+        } catch (e) {
+          item.status = 'failed';
+          item.error = e.message;
+          results.failed++;
+        }
+        results.items.push(item);
+      }
+
+      res.json(results);
+    } catch (e) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
   // ========== Payments ==========
 
   // 获取合同的收付款记录

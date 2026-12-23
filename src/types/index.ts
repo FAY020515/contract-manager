@@ -151,6 +151,11 @@ declare global {
       deletePaymentAttachment: (id: number) => Promise<boolean>;
       getAttachments: (contractId: number) => Promise<any[]>;
       uploadAttachments: (contractId: number, files: FileList | File[], category?: 'contract' | 'approval') => Promise<any>;
+      batchArchivePreview: (filenames: string[]) => Promise<{ items: { filename: string; contract_no: string | null; contract_title: string | null; matched: boolean }[] }>;
+      batchArchive: (files: File[], category: 'contract' | 'approval') => Promise<{
+        category: string; success: number; unmatched: number; failed: number;
+        items: { filename: string; contract_no: string | null; contract_title: string | null; status: string; error: string | null; duplicate: boolean; attachment_id: number | null }[];
+      }>;
       deleteAttachment: (id: number) => Promise<boolean>;
       getAttachmentDownloadUrl: (id: number) => string;
       getAttachmentPreviewUrl: (id: number) => string;

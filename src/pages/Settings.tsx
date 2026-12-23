@@ -283,6 +283,76 @@ const Settings: React.FC = () => {
     setFullExporting(false);
   };
 
+  // ===== 批量附件归档（仅管理员） =====
+  const [archiveType, setArchiveType] = useState<'contract' | 'approval'>('contract');
+  const [archiveFiles, setArchiveFiles] = useState<File[]>([]);
+  const [archivePreview, setArchivePreview] = useState<{
+    items: { filename: string; contract_no: string | null; contract_title: string | null; matched: boolean }[];
+  } | null>(null);
+  const [archiveResult, setArchiveResult] = useState<{
+    success: number; unmatched: number; failed: number;
+    items: { filename: string; contract_no: string | null; contract_title: string | null; status: string; error: string | null; duplicate: boolean }[];
+  } | null>(null);
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const archiveInputRef = useRef<HTMLInputElement>(null);
+
+  const resetArchive = () => {
+    setArchiveFiles([]);
+    setArchivePreview(null);
+    setArchiveResult(null);
+    if (archiveInputRef.current) archiveInputRef.current.value = '';
+  };
+
+  const handleArchiveFilesSelected = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    if (files.length > 500) {
+      message.error(`选了 ${files.length} 个文件：一次最多 500 个，请分批处理`);
+      return;
+    }
+    setArchiveFiles(files);
+    setArchiveResult(null);
+    setArchiveBusy(true);
+    try {
+      const res = await window.api.batchArchivePreview(files.map(f => f.name));
+      setArchivePreview(res);
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : '匹配预览失败');
+      setArchivePreview(null);
+    }
+    setArchiveBusy(false);
+  };
+
+  const doArchive = async () => {
+    if (archiveFiles.length === 0 || !archivePreview) return;
+    const unmatched = archivePreview.items.filter(i => !i.matched).length;
+    if (unmatched > 0) {
+      Modal.confirm({
+        title: `有 ${unmatched} 个文件没有匹配到合同`,
+        content: '这些文件不会被归档，其余文件继续。也可以返回改名后再来。',
+        okText: '继续归档其余文件',
+        cancelText: '返回处理',
+        onOk: () => { doArchiveExecute(); },
+      });
+      return;
+    }
+    doArchiveExecute();
+  };
+
+  const doArchiveExecute = async () => {
+    setArchiveBusy(true);
+    try {
+      const res = await window.api.batchArchive(archiveFiles, archiveType);
+      setArchiveResult(res);
+      setArchivePreview(null);
+      const typeLabel = res.category === 'approval' ? '审批单' : '合同附件';
+      message.success(`归档完成：成功 ${res.success}、未匹配 ${res.unmatched}、失败 ${res.failed}（${typeLabel}）`);
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : '归档失败');
+    }
+    setArchiveBusy(false);
+  };
+
   return (
     <div>
       <Row gutter={[16, 16]}>
@@ -667,12 +737,126 @@ const Settings: React.FC = () => {
                     onChange={e => setFullExportDir(e.target.value)}
                     placeholder="E:\合同备份"
                   />
-                  <Button icon={<DownloadOutlined />} loading={fullExporting} onClick={doFullExport}>
+                  <Button icon={<FolderOpenOutlined />} loading={fullExporting} onClick={doFullExport}>
                     生成完整备份
                   </Button>
                 </Space.Compact>
               </Form.Item>
             </Form>
+          </Card>
+        </Col>
+        )}
+
+        {/* 批量附件归档 */}
+        {isAdmin && (
+        <Col xs={24} lg={12}>
+          <Card
+            title={
+              <Space>
+                <FolderOpenOutlined />
+                <span>批量归档扫描件</span>
+              </Space>
+            }
+            loading={loading}
+          >
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 16 }}
+              message="把扫描件按合同编号命名（如 CY-2026-0001.pdf 或 CY-2026-0001_正本.pdf，取下划线/空格前的部分当编号），一次选一批，系统自动挂到对应合同。先预览、确认后才真正归档；没匹配上的会列出来，改名后可重跑。"
+            />
+
+            <Form layout="vertical">
+              <Form.Item label="归档类型">
+                <Select
+                  value={archiveType}
+                  onChange={v => { setArchiveType(v); resetArchive(); }}
+                  style={{ width: 220 }}
+                  options={[
+                    { label: '合同附件（正本、补充协议等）', value: 'contract' },
+                    { label: '审批单（纸质审批单扫描件）', value: 'approval' },
+                  ]}
+                />
+              </Form.Item>
+
+              <Form.Item extra="支持按住 Ctrl 多选；单文件最大 50MB；一次建议不超过 500 个">
+                <input
+                  ref={archiveInputRef}
+                  type="file"
+                  multiple
+                  style={{ display: 'none' }}
+                  onChange={e => handleArchiveFilesSelected(e.target.files)}
+                />
+                <Space>
+                  <Button icon={<UploadOutlined />} onClick={() => archiveInputRef.current?.click()}>
+                    选择扫描件
+                  </Button>
+                  {archiveFiles.length > 0 && (
+                    <span>已选 {archiveFiles.length} 个文件</span>
+                  )}
+                  {archiveFiles.length > 0 && !archiveResult && (
+                    <Button onClick={resetArchive}>清空重选</Button>
+                  )}
+                </Space>
+              </Form.Item>
+            </Form>
+
+            {archiveBusy && <Spin style={{ display: 'block', margin: '12px 0' }} />}
+
+            {/* 预览：还没动任何数据 */}
+            {archivePreview && !archiveResult && (
+              <div>
+                <p style={{ marginBottom: 8 }}>
+                  预览：匹配到 <strong style={{ color: '#52c41a' }}>{archivePreview.items.filter(i => i.matched).length}</strong> 个、
+                  未匹配 <strong style={{ color: '#f5222d' }}>{archivePreview.items.filter(i => !i.matched).length}</strong> 个（此时还没有任何文件被上传）
+                </p>
+                <div style={{ maxHeight: 260, overflowY: 'auto', border: '1px solid #f0f0f0', borderRadius: 6, padding: 8 }}>
+                  {archivePreview.items.map(i => (
+                    <div key={i.filename} style={{ padding: '4px 0', fontSize: 13, color: i.matched ? 'inherit' : '#f5222d' }}>
+                      {i.matched
+                        ? <>「{i.contract_no}」{i.contract_title} ← {i.filename}</>
+                        : <>⚠ {i.filename} —— {i.contract_no ? `系统中无此合同编号：${i.contract_no}` : '文件名里找不到合同编号'}</>}
+                    </div>
+                  ))}
+                </div>
+                <Button
+                  type="primary"
+                  block
+                  style={{ marginTop: 12 }}
+                  loading={archiveBusy}
+                  onClick={doArchive}
+                >
+                  开始归档（{archivePreview.items.filter(i => i.matched).length} 个文件）
+                </Button>
+              </div>
+            )}
+
+            {/* 结果 */}
+            {archiveResult && (
+              <div>
+                <p style={{ marginBottom: 8 }}>
+                  归档完成：成功 <strong style={{ color: '#52c41a' }}>{archiveResult.success}</strong>、
+                  未匹配 <strong style={{ color: '#faad14' }}>{archiveResult.unmatched}</strong>、
+                  失败 <strong style={{ color: '#f5222d' }}>{archiveResult.failed}</strong>
+                  {archiveResult.items.some(i => i.duplicate) && (
+                    <>，其中 <strong style={{ color: '#faad14' }}>{archiveResult.items.filter(i => i.duplicate).length}</strong> 个与已有附件同名（已照常上传，请人工确认是否重复）</>
+                  )}
+                </p>
+                <div style={{ maxHeight: 260, overflowY: 'auto', border: '1px solid #f0f0f0', borderRadius: 6, padding: 8 }}>
+                  {archiveResult.items.map(i => (
+                    <div key={i.filename} style={{
+                      padding: '4px 0', fontSize: 13,
+                      color: i.status === 'success' ? (i.duplicate ? '#faad14' : 'inherit') : i.status === 'unmatched' ? '#faad14' : '#f5222d',
+                    }}>
+                      {i.status === 'success' && <>✓ 「{i.contract_no}」{i.contract_title} ← {i.filename}{i.duplicate && '（同名提醒）'}</>}
+                      {i.status === 'unmatched' && <>⚠ 未归档：{i.filename} —— {i.error}</>}
+                      {i.status === 'failed' && <>✗ 失败：{i.filename} —— {i.error}</>}
+                    </div>
+                  ))}
+                </div>
+                <Button style={{ marginTop: 12 }} onClick={resetArchive}>再归一批</Button>
+              </div>
+            )}
           </Card>
         </Col>
         )}

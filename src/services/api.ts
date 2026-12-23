@@ -317,6 +317,36 @@ export const api = {
     });
   },
 
+  // 批量归档：先按文件名预览匹配（不写入），确认后真正上传
+  batchArchivePreview: (filenames: string[]) =>
+    request<{ items: { filename: string; contract_no: string | null; contract_title: string | null; matched: boolean }[] }>(
+      '/contracts/batch-archive/preview',
+      { method: 'POST', body: JSON.stringify({ filenames }) },
+    ),
+
+  batchArchive: (files: File[], category: 'contract' | 'approval') => {
+    const formData = new FormData();
+    files.forEach(f => formData.append('files', f));
+    formData.append('category', category);
+    const token = getToken();
+    const headers: Record<string, string> = {};
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    return fetch(`${BASE}/contracts/batch-archive`, {
+      method: 'POST',
+      headers,
+      body: formData,
+    }).then(async res => {
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+        throw new Error(err.error || `归档失败 (${res.status})`);
+      }
+      return res.json() as Promise<{
+        category: string; success: number; unmatched: number; failed: number;
+        items: { filename: string; contract_no: string | null; contract_title: string | null; status: string; error: string | null; duplicate: boolean; attachment_id: number | null }[];
+      }>;
+    });
+  },
+
   deleteAttachment: (id: number) =>
     request<{ success: boolean }>(`/attachments/${id}`, {
       method: 'DELETE',
