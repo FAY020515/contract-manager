@@ -18,10 +18,10 @@
     "package": "node scripts/package-server.js"
   },
   "dependencies": {
-    "express": "^4.21.0",
     "cors": "^2.8.5",
-    "sql.js": "^1.11.0",
-    "multer": "^1.4.5-lts.1"
+    "express": "^4.21.0",
+    "multer": "^2.5.0",
+    "sql.js": "^1.11.0"
   },
   "devDependencies": {
     "@ant-design/icons": "^5.4.0",

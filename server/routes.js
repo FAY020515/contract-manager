@@ -25,7 +25,39 @@ function getUploadStorage() {
 const upload = multer({
   storage: getUploadStorage(),
   limits: { fileSize: 50 * 1024 * 1024 }, // 50MB
+  // multer 2.x（busboy 1.x）默认按 latin1 解文件名、遇到中文产生不可逆替换符；
+  // 声明 utf8 后浏览器传来的中文文件名直接正确，无需再做 latin1→utf8 二次转换
+  defParamCharset: 'utf8',
 });
+
+// 登录防爆破：按账号名记连续失败次数，连错 5 次锁 15 分钟。
+// 只存内存（服务重启清零）——单机内网场景，重启即解锁可接受，不引入持久化复杂度。
+const LOGIN_LOCK = {
+  MAX_FAILS: 5,
+  LOCK_MS: 15 * 60 * 1000,
+  attempts: new Map(), // username -> { fails, lockedUntil }
+  check(username) {
+    const rec = this.attempts.get(String(username || '').toLowerCase());
+    if (!rec) return null;
+    if (rec.lockedUntil && rec.lockedUntil > Date.now()) {
+      return Math.ceil((rec.lockedUntil - Date.now()) / 60000) || 1;
+    }
+    return null;
+  },
+  recordFail(username) {
+    const key = String(username || '').toLowerCase();
+    const rec = this.attempts.get(key) || { fails: 0, lockedUntil: 0 };
+    rec.fails += 1;
+    if (rec.fails >= this.MAX_FAILS) {
+      rec.lockedUntil = Date.now() + this.LOCK_MS;
+      rec.fails = 0; // 锁定期结束后重新计数
+    }
+    this.attempts.set(key, rec);
+  },
+  recordSuccess(username) {
+    this.attempts.delete(String(username || '').toLowerCase());
+  },
+};
 
 function setupRoutes(app) {
 
@@ -124,10 +156,17 @@ function setupRoutes(app) {
       if (!username || !password) {
         return res.status(400).json({ error: '请输入用户名和密码' });
       }
+      // 防爆破：锁定期内一律拦截，不提示密码对错
+      const lockedMinutes = LOGIN_LOCK.check(username);
+      if (lockedMinutes) {
+        return res.status(429).json({ error: `尝试次数过多，账号已锁定，请约 ${lockedMinutes} 分钟后再试` });
+      }
       const user = db.authenticateUser(username, password);
       if (!user) {
+        LOGIN_LOCK.recordFail(username);
         return res.status(401).json({ error: '用户名或密码错误' });
       }
+      LOGIN_LOCK.recordSuccess(username);
       const token = db.generateToken(user);
       res.json({ token, user: { ...user, usingDefaultPassword: db.isUsingDefaultPassword(user.username) } });
     } catch (e) {
@@ -407,8 +446,8 @@ function setupRoutes(app) {
       // category=approval 表示审批单扫描件，与合同附件分开展示
       const category = req.body && req.body.category === 'approval' ? 'approval' : 'contract';
       for (const file of (req.files || [])) {
-        // multer 用 latin1 解码了文件名，需要转回 UTF-8
-        const originalName = Buffer.from(file.originalname, 'latin1').toString('utf8');
+        // upload 已声明 defParamCharset:'utf8'，originalname 就是正确的 UTF-8
+        const originalName = file.originalname;
         const id = db.createAttachment(
           contractId,
           file.filename,
@@ -540,8 +579,8 @@ function setupRoutes(app) {
       if (!req.file) {
         return res.status(400).json({ error: '未选择文件' });
       }
-      // multer 用 latin1 解码了文件名，需要转回 UTF-8
-      const originalName = Buffer.from(req.file.originalname, 'latin1').toString('utf8');
+      // upload 已声明 defParamCharset:'utf8'，originalname 就是正确的 UTF-8
+      const originalName = req.file.originalname;
       const paymentId = Number(req.params.id);
       const previous = db.getPaymentById(paymentId);
       // 更新付款记录的附件字段
