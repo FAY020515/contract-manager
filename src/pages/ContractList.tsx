@@ -40,9 +40,12 @@ const ContractList: React.FC = () => {
   const [departments, setDepartments] = useState<string[]>([]);
   const [companies, setCompanies] = useState<{ name: string; abbr: string }[]>([]);
   const [importModalVisible, setImportModalVisible] = useState(false);
-  const [importPreview, setImportPreview] = useState<any[] | null>(null);
+  const [importPreview, setImportPreview] = useState<{ contracts: any[] | null; payments: any[] | null } | null>(null);
   const [importing, setImporting] = useState(false);
-  const [importResult, setImportResult] = useState<{success: number; failed: number; errors: {row: number; error: string}[]} | null>(null);
+  const [importResult, setImportResult] = useState<{
+    success: number; failed: number; errors: {row: number; error: string}[];
+    payments?: { success: number; failed: number; errors: {row: number; error: string}[] };
+  } | null>(null);
   const [sortField, setSortField] = useState<string | undefined>(undefined);
   const [sortOrder, setSortOrder] = useState<'ascend' | 'descend' | undefined>(undefined);
 
@@ -179,32 +182,44 @@ const ContractList: React.FC = () => {
   const handleImportFile = async (file: File) => {
     try {
       const data = await file.arrayBuffer();
-      const readSheet = (codepage: number) => {
+      const readWorkbook = (codepage: number) => {
         const wb = XLSX.read(data, { codepage });
-        return XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets[wb.SheetNames[0]]);
+        return {
+          contracts: wb.Sheets['合同'] ? XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets['合同']) : null,
+          payments: wb.Sheets['收付款记录'] ? XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets['收付款记录']) : null,
+          firstSheet: XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets[wb.SheetNames[0]]),
+        };
       };
       const hasKeyHeaders = (rows: Record<string, any>[]) =>
         rows.length > 0 && ['合同名称', 'title', '合同编号', 'contract_no'].some(k => k in (rows[0] || {}));
+      const hasPayHeaders = (rows: Record<string, any>[]) =>
+        rows.length > 0 && ['合同编号', 'contract_no'].some(k => k in (rows[0] || {}));
 
       // CSV 的中文表头编码不固定：Excel 另存可能是 GBK，其他来源多是 UTF-8。
       // 先按 UTF-8 读，表头认不出来再按 GBK 读一次（对 .xlsx 无影响）。
-      let rows = readSheet(65001);
-      if (!hasKeyHeaders(rows)) {
-        const gbkRows = readSheet(936);
-        if (hasKeyHeaders(gbkRows)) rows = gbkRows;
+      let sheets = readWorkbook(65001);
+      if (!hasKeyHeaders(sheets.firstSheet) && !hasPayHeaders(sheets.firstSheet)) {
+        const gbk = readWorkbook(936);
+        if (hasKeyHeaders(gbk.firstSheet) || hasPayHeaders(gbk.firstSheet)) sheets = gbk;
       }
 
-      if (rows.length === 0) {
+      // 「合同」工作表缺失时回退读第一个表（兼容旧模板/旧文件）
+      let contractRows = sheets.contracts;
+      if (contractRows === null && hasKeyHeaders(sheets.firstSheet)) contractRows = sheets.firstSheet;
+      const paymentRows = sheets.payments && hasPayHeaders(sheets.payments) ? sheets.payments : null;
+
+      if ((!contractRows || contractRows.length === 0) && (!paymentRows || paymentRows.length === 0)) {
         message.warning('Excel 文件中没有数据');
         return false;
       }
-      // 表头对不上时直接说清楚，避免每一行都报"合同名称不能为空"
-      const first = rows[0] || {};
-      if (!('合同名称' in first) && !('title' in first)) {
-        message.error('未找到「合同名称」列：请检查表头，或点下方「下载导入模板」参照填写');
-        return false;
+      if (contractRows !== null && contractRows.length > 0) {
+        const first = contractRows[0] || {};
+        if (!('合同名称' in first) && !('title' in first)) {
+          message.error('「合同」表未找到「合同名称」列：请检查表头，或点下方「下载导入模板」参照填写');
+          return false;
+        }
       }
-      setImportPreview(rows);
+      setImportPreview({ contracts: contractRows && contractRows.length > 0 ? contractRows : null, payments: paymentRows });
       setImportResult(null);
     } catch (e) {
       console.error('Excel 解析错误:', e);
@@ -217,13 +232,21 @@ const ContractList: React.FC = () => {
     if (!importPreview) return;
     setImporting(true);
     try {
-      const result = await window.api.importContracts(importPreview);
+      const result = await window.api.importContracts(
+        importPreview.contracts || [],
+        importPreview.payments || undefined,
+      );
       setImportResult(result);
-      if (result.success > 0) {
-        message.success(`成功导入 ${result.success} 条合同`);
+      const payPart = result.payments;
+      const totalSuccess = result.success + (payPart ? payPart.success : 0);
+      if (totalSuccess > 0) {
+        const parts = [`合同 ${result.success} 条`];
+        if (payPart) parts.push(`收付款 ${payPart.success} 条`);
+        message.success(`成功导入：${parts.join('，')}`);
         loadData();
       }
-      if (result.failed === 0) {
+      const allFailedZero = result.failed === 0 && (!payPart || payPart.failed === 0);
+      if (allFailedZero) {
         setImportModalVisible(false);
         setImportPreview(null);
       }
@@ -235,24 +258,43 @@ const ContractList: React.FC = () => {
 
   const handleDownloadTemplate = async () => {
     const sampleCompany = companies.length ? companies[0].name : '示例公司';
-    const headers = ['合同编号', '合同名称', '合同类型', '所属公司', '甲方', '乙方', '合同金额', '币种', '签订日期', '生效日期', '到期日期', '状态', '所属部门', '负责人', '合同摘要'];
-    const example1 = ['HT-2026-001', '示例：办公设备采购合同', '采购', sampleCompany, '甲公司', '乙公司', 8000, 'CNY', '2026-01-05', '2026-01-10', '2027-01-04', '执行中', '采购部', '张三', '示例行，导入前请删除或改写'];
-    const example2 = ['HT-2026-002', '示例：年度审计服务合同', '服务', sampleCompany, '丙公司', '', 12000, 'CNY', '2026-02-01', '', '2027-01-31', '草稿', '财务审计部', '李四', ''];
+    const headers = ['合同编号', '合同名称', '合同类型', '所属公司', '甲方', '乙方', '合同金额', '币种', '签订日期', '生效日期', '到期日期', '状态', '所属部门', '负责人', '合同摘要', '审批状态', '审批经手人', '审批时间'];
+    const example1 = ['HT-2026-001', '示例：办公设备采购合同', '采购', sampleCompany, '甲公司', '乙公司', 8000, 'CNY', '2026-01-05', '2026-01-10', '2027-01-04', '执行中', '采购部', '张三', '示例行，导入前请删除或改写', '已批准', '王五', '2026-01-08'];
+    const example2 = ['HT-2026-002', '示例：年度审计服务合同', '服务', sampleCompany, '丙公司', '', 12000, 'CNY', '2026-02-01', '', '2027-01-31', '草稿', '财务审计部', '李四', '', '', '', ''];
     const ws = XLSX.utils.aoa_to_sheet([headers, example1, example2]);
     ws['!cols'] = headers.map(() => ({ wch: 16 }));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, '合同');
 
+    // 收付款记录：一行一笔，合同编号必须能在本文件「合同」表或系统里找到
+    const payHeaders = ['合同编号', '类型', '金额', '收付日期', '状态', '摘要'];
+    const payExample1 = ['HT-2026-001', '支出', 8000, '2026-01-15', '已付', '首期款'];
+    const payExample2 = ['HT-2026-001', '收入', 12000, '2026-02-01', '待收', '第二期款'];
+    const payExample3 = ['HT-2026-002', '收入', 5000, '2026-03-01', '待收', '预付款'];
+    const wsPay = XLSX.utils.aoa_to_sheet([payHeaders, payExample1, payExample2, payExample3]);
+    wsPay['!cols'] = payHeaders.map(() => ({ wch: 16 }));
+    XLSX.utils.book_append_sheet(wb, wsPay, '收付款记录');
+
     const notes = [
       ['填写说明'],
+      ['一、「合同」表（合同基本信息 + 审批信息）'],
       ['1. 表头不要改名；「合同名称」列必须保留，其余列可以留空或整列删除。'],
       ['2. 合同名称必填；合同编号不能重复，留空表示不填编号。'],
       ['3. 日期写成 2026-01-05 或 2026/1/5 都行，Excel 日期格式也能识别。'],
       ['4. 金额只填数字，可带千分位和"元"（如 8,000 元），不要写"约8000"或负数。'],
       ['5. 合同类型与状态若填写，请与「系统设置」里的名称一致（例如 采购 / 执行中）。'],
       ['6. 「所属公司」请填「系统设置 → 公司管理」里的公司名称，留空则该合同显示"未指定"。'],
-      ['7. 示例两行导入前请删除或改写，否则会作为真实合同导入。'],
-      ['8. 导入完成后界面会逐行列出失败原因，按提示改好再导一次即可。'],
+      ['7. 审批三列都可留空（=未审批）。审批状态只能是：未审批 / 审核中 / 已批准 / 已用印。'],
+      ['8. 填了审批状态时，审批经手人写实际审批的人、审批时间写实际审批的日期；'],
+      ['   这些是线下审批的结果记录，系统不会再改它们。'],
+      ['二、「收付款记录」表（可以整表删掉不用）'],
+      ['9. 一行一笔收付款。「合同编号」必填：先在本文件「合同」表里找，找不到再在系统已有合同里找，都没有则该行失败。'],
+      ['10. 类型只能是 收入 / 支出；金额必填；状态不填则收入默认"待收"、支出默认"待付"。'],
+      ['11. 收付日期必填（与手工录入一致）；摘要可留空。'],
+      ['12. 每条收付款都会写入对应合同的操作记录，署名是导入时登录的账号。'],
+      ['三、其他'],
+      ['13. 示例行导入前请删除或改写，否则会作为真实数据导入。'],
+      ['14. 导入完成后界面会逐行列出失败原因，按提示改好再导一次即可；旧版模板（没有收付款表）仍然可用。'],
     ];
     const wsNotes = XLSX.utils.aoa_to_sheet(notes);
     wsNotes['!cols'] = [{ wch: 80 }];
@@ -645,7 +687,7 @@ const ContractList: React.FC = () => {
           importPreview && !importResult ? [
             <Button key="cancel" onClick={resetImport}>取消</Button>,
             <Button key="confirm" type="primary" loading={importing} onClick={handleConfirmImport}>
-              确认导入 ({importPreview.length} 条)
+              确认导入 ({(importPreview.contracts?.length || 0) + (importPreview.payments?.length || 0)} 条)
             </Button>,
           ] : importResult ? [
             <Button key="close" type="primary" onClick={resetImport}>完成</Button>,
@@ -673,42 +715,90 @@ const ContractList: React.FC = () => {
         ) : (
           <div>
             {importResult && (
-              <div style={{ marginBottom: 16, padding: 12, borderRadius: 6, background: importResult.failed === 0 ? '#f6ffed' : '#fff7e6' }}>
-                <p>导入完成：成功 <strong style={{ color: '#52c41a' }}>{importResult.success}</strong> 条
+              <div style={{ marginBottom: 16, padding: 12, borderRadius: 6, background: importResult.failed === 0 && (!importResult.payments || importResult.payments.failed === 0) ? '#f6ffed' : '#fff7e6' }}>
+                <p>导入完成：合同成功 <strong style={{ color: '#52c41a' }}>{importResult.success}</strong> 条
                   {importResult.failed > 0 && <>，失败 <strong style={{ color: '#f5222d' }}>{importResult.failed}</strong> 条</>}
                 </p>
+                {importResult.payments && (
+                  <p>收付款：成功 <strong style={{ color: '#52c41a' }}>{importResult.payments.success}</strong> 条
+                    {importResult.payments.failed > 0 && <>，失败 <strong style={{ color: '#f5222d' }}>{importResult.payments.failed}</strong> 条</>}
+                  </p>
+                )}
                 {importResult.errors.length > 0 && (
                   <div style={{ maxHeight: 120, overflow: 'auto', fontSize: 12, color: '#f5222d' }}>
                     {importResult.errors.map((e, i) => (
-                      <div key={i}>第 {e.row} 行：{e.error}</div>
+                      <div key={i}>合同表 第 {e.row} 行：{e.error}</div>
+                    ))}
+                  </div>
+                )}
+                {importResult.payments && importResult.payments.errors.length > 0 && (
+                  <div style={{ maxHeight: 120, overflow: 'auto', fontSize: 12, color: '#f5222d' }}>
+                    {importResult.payments.errors.map((e, i) => (
+                      <div key={i}>收付款表 第 {e.row} 行：{e.error}</div>
                     ))}
                   </div>
                 )}
               </div>
             )}
-            <p style={{ marginBottom: 8, color: '#666' }}>
-              预览（共 {importPreview.length} 条数据）：
-            </p>
-            <Table
-              size="small"
-              dataSource={importPreview.slice(0, 20)}
-              scroll={{ x: 800, y: 300 }}
-              pagination={false}
-              columns={[
-                { title: '合同名称', dataIndex: '合同名称', width: 150, ellipsis: true,
-                  render: (_, r) => r['合同名称'] || r.title || <span style={{color:'red'}}>缺少</span> },
-                { title: '合同编号', dataIndex: '合同编号', width: 120,
-                  render: (_, r) => r['合同编号'] || r.contract_no || '-' },
-                { title: '类型', width: 80,
-                  render: (_, r) => r['合同类型'] || r.type || '-' },
-                { title: '甲方', width: 120, ellipsis: true,
-                  render: (_, r) => r['甲方'] || r.party_a || '-' },
-                { title: '金额', width: 100,
-                  render: (_, r) => r['合同金额'] || r.amount || '-' },
-              ]}
-            />
-            {importPreview.length > 20 && (
-              <p style={{ color: '#999', fontSize: 12, marginTop: 4 }}>仅预览前 20 条</p>
+            {importPreview.contracts && importPreview.contracts.length > 0 && (
+              <>
+                <p style={{ marginBottom: 8, color: '#666' }}>
+                  合同（共 {importPreview.contracts.length} 条）：
+                </p>
+                <Table
+                  size="small"
+                  dataSource={importPreview.contracts.slice(0, 20)}
+                  scroll={{ x: 800, y: 220 }}
+                  pagination={false}
+                  columns={[
+                    { title: '合同名称', dataIndex: '合同名称', width: 150, ellipsis: true,
+                      render: (_, r) => r['合同名称'] || r.title || <span style={{color:'red'}}>缺少</span> },
+                    { title: '合同编号', dataIndex: '合同编号', width: 120,
+                      render: (_, r) => r['合同编号'] || r.contract_no || '-' },
+                    { title: '类型', width: 80,
+                      render: (_, r) => r['合同类型'] || r.type || '-' },
+                    { title: '甲方', width: 120, ellipsis: true,
+                      render: (_, r) => r['甲方'] || r.party_a || '-' },
+                    { title: '金额', width: 100,
+                      render: (_, r) => r['合同金额'] || r.amount || '-' },
+                    { title: '审批状态', width: 90,
+                      render: (_, r) => r['审批状态'] || '未审批' },
+                  ]}
+                />
+                {importPreview.contracts.length > 20 && (
+                  <p style={{ color: '#999', fontSize: 12, marginTop: 4 }}>仅预览前 20 条</p>
+                )}
+              </>
+            )}
+            {importPreview.payments && importPreview.payments.length > 0 && (
+              <>
+                <p style={{ marginBottom: 8, color: '#666', marginTop: 12 }}>
+                  收付款记录（共 {importPreview.payments.length} 条）：
+                </p>
+                <Table
+                  size="small"
+                  dataSource={importPreview.payments.slice(0, 20)}
+                  scroll={{ x: 700, y: 220 }}
+                  pagination={false}
+                  columns={[
+                    { title: '合同编号', dataIndex: '合同编号', width: 130,
+                      render: (_, r) => r['合同编号'] || r.contract_no || <span style={{color:'red'}}>缺少</span> },
+                    { title: '类型', width: 70,
+                      render: (_, r) => r['类型'] || r.type || '-' },
+                    { title: '金额', width: 100,
+                      render: (_, r) => r['金额'] || r.amount || '-' },
+                    { title: '收付日期', width: 110,
+                      render: (_, r) => r['收付日期'] || '-' },
+                    { title: '状态', width: 80,
+                      render: (_, r) => r['状态'] || '默认' },
+                    { title: '摘要', width: 140, ellipsis: true,
+                      render: (_, r) => r['摘要'] || '-' },
+                  ]}
+                />
+                {importPreview.payments.length > 20 && (
+                  <p style={{ color: '#999', fontSize: 12, marginTop: 4 }}>仅预览前 20 条</p>
+                )}
+              </>
             )}
           </div>
         )}

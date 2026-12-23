@@ -127,7 +127,10 @@ declare global {
       createContract: (contract: Partial<Contract>) => Promise<Contract>;
       updateContract: (id: number, contract: Partial<Contract>) => Promise<boolean>;
       deleteContract: (id: number, confirmNo: string) => Promise<boolean>;
-      importContracts: (contracts: any[]) => Promise<{ success: number; failed: number; errors: { row: number; error: string }[] }>;
+      importContracts: (contracts: any[], payments?: any[]) => Promise<{
+        success: number; failed: number; errors: { row: number; error: string }[];
+        payments?: { success: number; failed: number; errors: { row: number; error: string }[] };
+      }>;
       getCurrentUser: () => Promise<any>;
       getUsers: () => Promise<any[]>;
       createUser: (data: { username: string; password: string; display_name: string; role: string; department: string }) => Promise<{ id: number }>;

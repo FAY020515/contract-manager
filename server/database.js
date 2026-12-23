@@ -401,17 +401,26 @@ function getContractById(id) {
   return queryOne('SELECT * FROM contracts WHERE id = ?', [id]);
 }
 
+// 收付款批量导入用：按编号精确找合同
+function getContractByNo(contractNo) {
+  return queryOne('SELECT id FROM contracts WHERE contract_no = ?', [contractNo]);
+}
+
 function createContract(c, operator) {
   runSql(`
     INSERT INTO contracts (contract_no, title, type, party_a, party_b, amount, currency,
-      sign_date, start_date, end_date, status, department, person_in_charge, description, file_path, company)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      sign_date, start_date, end_date, status, department, person_in_charge, description, file_path, company,
+      approval_status, approval_by, approval_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `, [
     c.contract_no || null, c.title, c.type || '其他', c.party_a || null, c.party_b || null,
     c.amount || 0, c.currency || 'CNY',
     c.sign_date || null, c.start_date || null, c.end_date || null,
     c.status || '草稿', c.department || null, c.person_in_charge || null,
-    c.description || null, c.file_path || null, c.company || null
+    c.description || null, c.file_path || null, c.company || null,
+    // 审批三字段：目前只有批量导入会带初始值（线下审批结果随录入一起进系统），
+    // 属于"录入时已知"而非"状态变更"，因此不写审批日志，谁批的看审批栏
+    c.approval_status || '未审批', c.approval_by || null, c.approval_at || null
   ]);
 
   const row = queryOne('SELECT last_insert_rowid() as id');
@@ -1430,7 +1439,7 @@ function saveNow() {
 
 module.exports = {
   initDatabase, getDbPath, getUploadsDir, saveNow,
-  getContracts, getContractById, createContract, updateContract, deleteContract,
+  getContracts, getContractById, getContractByNo, createContract, updateContract, deleteContract,
   setApprovalStatus, APPROVAL_STATUSES,
   nextContractNo, getCompanies,
   getReminders, getUpcomingReminders, updateReminderStatus,

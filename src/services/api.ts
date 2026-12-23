@@ -110,10 +110,13 @@ export const api = {
       `/contracts/next-number${company ? `?company=${encodeURIComponent(company)}` : ''}`
     ),
 
-  importContracts: (contracts: any[]) =>
-    request<{ success: number; failed: number; errors: { row: number; error: string }[] }>('/contracts/import', {
+  importContracts: (contracts: any[], payments?: any[]) =>
+    request<{
+      success: number; failed: number; errors: { row: number; error: string }[];
+      payments?: { success: number; failed: number; errors: { row: number; error: string }[] };
+    }>('/contracts/import', {
       method: 'POST',
-      body: JSON.stringify({ contracts }),
+      body: JSON.stringify({ contracts, payments }),
     }),
 
   // ========== Reminders ==========

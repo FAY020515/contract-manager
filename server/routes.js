@@ -279,81 +279,198 @@ function setupRoutes(app) {
 
   // ========== Batch Import ==========
 
+  const APPROVAL_STATUSES_IMPORT = ['未审批', '审核中', '已批准', '已用印'];
+
   app.post('/api/contracts/import', (req, res) => {
     try {
       const contracts = req.body.contracts;
+      const payments = Array.isArray(req.body.payments) ? req.body.payments : null;
       if (!Array.isArray(contracts) || contracts.length === 0) {
-        return res.status(400).json({ error: '没有可导入的数据' });
+        // 只导收付款（合同已在系统里）也允许；两个表都空才算无数据
+        if (!payments || payments.length === 0) {
+          return res.status(400).json({ error: '没有可导入的数据' });
+        }
       }
 
-      const results = { success: 0, failed: 0, errors: [] };
+      const results = { success: 0, failed: 0, errors: [], payments: undefined };
 
-      for (let i = 0; i < contracts.length; i++) {
-        const rowNo = i + 2; // Excel 行号（第一行是表头）
-        try {
-          const row = contracts[i];
-          // 金额：允许千分位、"元"等写法；识别不了就明确报这一行
-          const rawAmount = row['合同金额'] !== undefined ? row['合同金额'] : row.amount;
-          const amount = parseAmountValue(rawAmount);
-          if (amount === null) {
-            results.errors.push({ row: rowNo, error: `合同金额无法识别：${rawAmount}` });
-            results.failed++;
-            continue;
-          }
-          if (amount < 0) {
-            results.errors.push({ row: rowNo, error: '合同金额不能为负数' });
-            results.failed++;
-            continue;
-          }
-          // 日期：兼容 Excel 日期单元格与 2026/1/5 这类写法
-          const dates = {};
-          let dateError = null;
-          for (const [cn, en] of [['签订日期', 'sign_date'], ['生效日期', 'start_date'], ['到期日期', 'end_date']]) {
-            const raw = row[cn] !== undefined ? row[cn] : row[en];
-            const normalized = normalizeDateValue(raw);
-            if (raw !== undefined && raw !== null && raw !== '' && normalized === null) {
-              dateError = `${cn}格式无法识别：${raw}`;
-              break;
+      // 记录本次导入新建的编号 → id，收付款优先挂到刚导入的合同
+      const importedByNo = new Map();
+
+      // ---------- 合同表 ----------
+      if (Array.isArray(contracts) && contracts.length > 0) {
+        for (let i = 0; i < contracts.length; i++) {
+          const rowNo = i + 2; // Excel 行号（第一行是表头）
+          try {
+            const row = contracts[i];
+            // 金额：允许千分位、"元"等写法；识别不了就明确报这一行
+            const rawAmount = row['合同金额'] !== undefined ? row['合同金额'] : row.amount;
+            const amount = parseAmountValue(rawAmount);
+            if (amount === null) {
+              results.errors.push({ row: rowNo, error: `合同金额无法识别：${rawAmount}` });
+              results.failed++;
+              continue;
             }
-            dates[en] = normalized;
-          }
-          if (dateError) {
-            results.errors.push({ row: rowNo, error: dateError });
+            if (amount < 0) {
+              results.errors.push({ row: rowNo, error: '合同金额不能为负数' });
+              results.failed++;
+              continue;
+            }
+            // 日期：兼容 Excel 日期单元格与 2026/1/5 这类写法
+            const dates = {};
+            let dateError = null;
+            for (const [cn, en] of [['签订日期', 'sign_date'], ['生效日期', 'start_date'], ['到期日期', 'end_date'], ['审批时间', 'approval_at']]) {
+              const raw = row[cn] !== undefined ? row[cn] : row[en];
+              const normalized = normalizeDateValue(raw);
+              if (raw !== undefined && raw !== null && raw !== '' && normalized === null) {
+                dateError = `${cn}格式无法识别：${raw}`;
+                break;
+              }
+              dates[en] = normalized;
+            }
+            if (dateError) {
+              results.errors.push({ row: rowNo, error: dateError });
+              results.failed++;
+              continue;
+            }
+
+            // 审批状态：空 = 未审批；填了必须四选一
+            const rawApproval = String(row['审批状态'] || row.approval_status || '').trim();
+            let approvalStatus = null;
+            if (rawApproval) {
+              if (!APPROVAL_STATUSES_IMPORT.includes(rawApproval)) {
+                results.errors.push({ row: rowNo, error: `审批状态无法识别：${rawApproval}（应为：${APPROVAL_STATUSES_IMPORT.join(' / ')}）` });
+                results.failed++;
+                continue;
+              }
+              approvalStatus = rawApproval;
+            }
+
+            // 字段映射：中文名 → 数据库字段
+            const contract = {
+              contract_no: row['合同编号'] || row.contract_no || null,
+              title: row['合同名称'] || row.title,
+              type: row['合同类型'] || row.type || '其他',
+              company: row['所属公司'] || row.company || null,
+              party_a: row['甲方'] || row.party_a || null,
+              party_b: row['乙方'] || row.party_b || null,
+              amount,
+              currency: row['币种'] || row.currency || 'CNY',
+              sign_date: dates.sign_date,
+              start_date: dates.start_date,
+              end_date: dates.end_date,
+              status: row['状态'] || row.status || '草稿',
+              department: row['所属部门'] || row.department || null,
+              person_in_charge: row['负责人'] || row.person_in_charge || null,
+              description: row['合同摘要'] || row.description || null,
+              approval_status: approvalStatus || undefined,
+              approval_by: rawApproval ? (String(row['审批经手人'] || row.approval_by || '').trim() || null) : undefined,
+              approval_at: rawApproval ? (dates.approval_at || null) : undefined,
+            };
+
+            if (!String(contract.title || '').trim()) {
+              results.errors.push({ row: rowNo, error: '合同名称不能为空' });
+              results.failed++;
+              continue;
+            }
+
+            const created = db.createContract(contract, req.user.display_name || req.user.username);
+            results.success++;
+            if (created && created.id && contract.contract_no) {
+              importedByNo.set(String(contract.contract_no).trim(), created.id);
+            }
+          } catch (e) {
+            results.errors.push({ row: rowNo, error: translateContractError(e, contracts[i] && (contracts[i]['合同编号'] || contracts[i].contract_no)) });
             results.failed++;
-            continue;
           }
-
-          // 字段映射：中文名 → 数据库字段
-          const contract = {
-            contract_no: row['合同编号'] || row.contract_no || null,
-            title: row['合同名称'] || row.title,
-            type: row['合同类型'] || row.type || '其他',
-            company: row['所属公司'] || row.company || null,
-            party_a: row['甲方'] || row.party_a || null,
-            party_b: row['乙方'] || row.party_b || null,
-            amount,
-            currency: row['币种'] || row.currency || 'CNY',
-            sign_date: dates.sign_date,
-            start_date: dates.start_date,
-            end_date: dates.end_date,
-            status: row['状态'] || row.status || '草稿',
-            department: row['所属部门'] || row.department || null,
-            person_in_charge: row['负责人'] || row.person_in_charge || null,
-            description: row['合同摘要'] || row.description || null,
-          };
-
-          if (!String(contract.title || '').trim()) {
-            results.errors.push({ row: rowNo, error: '合同名称不能为空' });
-            results.failed++;
-            continue;
-          }
-
-          db.createContract(contract, req.user.display_name || req.user.username);
-          results.success++;
-        } catch (e) {
-          results.errors.push({ row: rowNo, error: translateContractError(e, contracts[i] && (contracts[i]['合同编号'] || contracts[i].contract_no)) });
-          results.failed++;
         }
+      }
+
+      // ---------- 收付款表 ----------
+      if (payments && payments.length > 0) {
+        const payResults = { success: 0, failed: 0, errors: [] };
+        for (let i = 0; i < payments.length; i++) {
+          const rowNo = i + 2;
+          try {
+            const row = payments[i];
+            const rawNo = String(row['合同编号'] || row.contract_no || '').trim();
+            if (!rawNo) {
+              payResults.errors.push({ row: rowNo, error: '合同编号不能为空（收付款必须挂到某份合同）' });
+              payResults.failed++;
+              continue;
+            }
+            // 匹配顺序：本次导入新建的合同 → 系统已有合同 → 都没有则失败
+            let contractId = importedByNo.get(rawNo);
+            if (!contractId) {
+              const existing = db.getContractByNo(rawNo);
+              if (existing) contractId = existing.id;
+            }
+            if (!contractId) {
+              payResults.errors.push({ row: rowNo, error: `系统中无此合同编号：${rawNo}（收付款找不到挂靠的合同）` });
+              payResults.failed++;
+              continue;
+            }
+
+            // 类型：收入/支出
+            const payType = String(row['类型'] || row.type || '').trim();
+            if (payType !== '收入' && payType !== '支出') {
+              payResults.errors.push({ row: rowNo, error: `类型无法识别：${payType || '（空）'}（应为：收入 / 支出）` });
+              payResults.failed++;
+              continue;
+            }
+            // 金额
+            const rawPayAmount = row['金额'] !== undefined ? row['金额'] : row.amount;
+            const payAmount = parseAmountValue(rawPayAmount);
+            if (payAmount === null) {
+              payResults.errors.push({ row: rowNo, error: `金额无法识别：${rawPayAmount}` });
+              payResults.failed++;
+              continue;
+            }
+            if (payAmount < 0) {
+              payResults.errors.push({ row: rowNo, error: '金额不能为负数' });
+              payResults.failed++;
+              continue;
+            }
+            // 状态：不填按类型默认（收入→待收、支出→待付）
+            let payStatus = String(row['状态'] || row.status || '').trim();
+            if (payStatus) {
+              const validStatuses = payType === '收入' ? ['待收', '已收'] : ['待付', '已付'];
+              if (!validStatuses.includes(payStatus)) {
+                payResults.errors.push({ row: rowNo, error: `状态无法识别：${payStatus}（${payType}应为：${validStatuses.join(' / ')}）` });
+                payResults.failed++;
+                continue;
+              }
+            } else {
+              payStatus = payType === '收入' ? '待收' : '待付';
+            }
+            // 日期：payments 表 NOT NULL，且手工录入时日期同样必填——保持一致语义
+            const rawPayDate = row['收付日期'] !== undefined ? row['收付日期'] : row.payment_date;
+            const payDate = normalizeDateValue(rawPayDate);
+            if (rawPayDate === undefined || rawPayDate === null || rawPayDate === '') {
+              payResults.errors.push({ row: rowNo, error: '收付日期不能为空（与手工录入一致，日期必填）' });
+              payResults.failed++;
+              continue;
+            }
+            if (payDate === null) {
+              payResults.errors.push({ row: rowNo, error: `收付日期格式无法识别：${rawPayDate}` });
+              payResults.failed++;
+              continue;
+            }
+
+            db.createPayment(contractId, {
+              type: payType,
+              amount: payAmount,
+              payment_date: payDate,
+              status: payStatus,
+              description: String(row['摘要'] || row.description || '').trim() || null,
+            }, req.user.display_name || req.user.username);
+            payResults.success++;
+          } catch (e) {
+            payResults.errors.push({ row: rowNo, error: e.message });
+            payResults.failed++;
+          }
+        }
+        results.payments = payResults;
       }
 
       res.json(results);
